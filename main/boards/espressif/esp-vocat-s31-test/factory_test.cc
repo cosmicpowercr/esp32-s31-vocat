@@ -288,8 +288,9 @@ bool TestSdCard() {
         }
     }
     remove(path);
+    // IDF 6 的 esp_vfs_fat_sdcard_unmount 已经释放 slot/controller，
+    // 这里再调 sdmmc_host_deinit() 会报 "invalid argument: null pointer"。
     esp_vfs_fat_sdcard_unmount("/sdcard", card);
-    sdmmc_host_deinit();
     return ok;
 }
 
@@ -370,10 +371,22 @@ extern "C" void run_factory_test(void) {
         WithUi(display, [&]() { display->SetupUI(); });
     }
 
-    // ---------- 1. speaker + LED ----------
+    // ---------- 1. SD card ----------
+    {
+        bool sd_ok = TestSdCard();
+        WithUi(display, [&]() {
+            auto* scr = MakeScreen();
+            AddLabel(scr, sd_ok ? "1/8 SD card\nPASS" : "1/8 SD card\nFAIL (no card?)",
+                     sd_ok ? lv_color_white() : lv_color_hex(0xFF5252), 20);
+        });
+        AddResult("sdcard", sd_ok);
+        DelayMs(1500);
+    }
+
+    // ---------- 2. speaker ----------
     WithUi(display, []() {
         auto* scr = MakeScreen();
-        AddLabel(scr, "1/8 Speaker\nplaying 1kHz tone...", lv_color_white(), 20);
+        AddLabel(scr, "2/8 Speaker\nplaying 1kHz tone...", lv_color_white(), 20);
     });
     LedSet(true);
     PlayTone(2000);
@@ -390,7 +403,7 @@ extern "C" void run_factory_test(void) {
     volatile bool led_fail = false;
     WithUi(display, [&]() {
         auto* scr = MakeScreen();
-        AddLabel(scr, "2/8 LED\nIs the mic-board LED on?", lv_color_white(), 20);
+        AddLabel(scr, "3/8 LED\nIs the mic-board LED on?", lv_color_white(), 20);
         g_click_flag = (void*)&led_pass;
         g_fail_flag = (void*)&led_fail;
         AddButton(scr, "PASS", ClickCb, nullptr, 70);
@@ -409,7 +422,7 @@ extern "C" void run_factory_test(void) {
     bool mic_ok = stats.rms_left > 200 && stats.rms_right > 200;
     WithUi(display, [&]() {
         char text[128];
-        snprintf(text, sizeof(text), "3/8 Microphones\nL=%d  R=%d\n%s", stats.rms_left,
+        snprintf(text, sizeof(text), "4/8 Microphones\nL=%d  R=%d\n%s", stats.rms_left,
                  stats.rms_right, mic_ok ? "PASS" : "FAIL: one mic silent");
         auto* scr = MakeScreen();
         AddLabel(scr, text, mic_ok ? lv_color_white() : lv_color_hex(0xFF5252), 20);
@@ -422,7 +435,7 @@ extern "C" void run_factory_test(void) {
     WithUi(display, [&]() {
         auto* scr = MakeScreen();
         DrawSmiley(scr);
-        AddLabel(scr, "4/8 Screen\nDid you see this smiley?", lv_color_white(), 10);
+        AddLabel(scr, "5/8 Screen\nDid you see this smiley?", lv_color_white(), 10);
         g_click_flag = (void*)&pass_clicked;
         AddButton(scr, "PASS", ClickCb, nullptr, 110);
     });
@@ -434,7 +447,7 @@ extern "C" void run_factory_test(void) {
     volatile bool cam_clicked = false;
     WithUi(display, [&]() {
         auto* scr = MakeScreen();
-        AddLabel(scr, "5/8 Camera\nPress CAMERA to capture", lv_color_white(), 20);
+        AddLabel(scr, "6/8 Camera\nPress CAMERA to capture", lv_color_white(), 20);
         g_click_flag = (void*)&cam_clicked;
         AddButton(scr, "CAMERA", ClickCb, nullptr, 110);
     });
@@ -458,7 +471,7 @@ extern "C" void run_factory_test(void) {
     bool bat_ok = ReadBattery(mv, soc) && mv > 2500 && mv < 4500;
     WithUi(display, [&]() {
         char text[128];
-        snprintf(text, sizeof(text), "6/8 Battery (0x55)\n%s\n%dmV  %d%%", bat_ok ? "PASS" : "FAIL",
+        snprintf(text, sizeof(text), "7/8 Battery (0x55)\n%s\n%dmV  %d%%", bat_ok ? "PASS" : "FAIL",
                  mv, soc);
         auto* scr = MakeScreen();
         AddLabel(scr, text, bat_ok ? lv_color_white() : lv_color_hex(0xFF5252), 20);
@@ -472,23 +485,11 @@ extern "C" void run_factory_test(void) {
 #else
     WithUi(display, []() {
         auto* scr = MakeScreen();
-        AddLabel(scr, "7/8 IMU\nSKIPPED (I2C 0x68 conflict)", lv_color_hex(0xFFD54F), 20);
+        AddLabel(scr, "8/8 IMU\nSKIPPED (I2C 0x68 conflict)", lv_color_hex(0xFFD54F), 20);
     });
     AddResult("imu", true);
     DelayMs(1500);
 #endif
-
-    // ---------- 8. SD card ----------
-    {
-        bool sd_ok = TestSdCard();
-        WithUi(display, [&]() {
-            auto* scr = MakeScreen();
-            AddLabel(scr, sd_ok ? "8/8 SD card\nPASS" : "8/8 SD card\nSKIPPED or FAIL",
-                     sd_ok ? lv_color_white() : lv_color_hex(0xFFD54F), 20);
-        });
-        AddResult("sdcard", sd_ok);
-        DelayMs(1500);
-    }
 
     // ---------- summary ----------
     bool all_ok = true;
