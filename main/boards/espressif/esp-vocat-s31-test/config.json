@@ -1,0 +1,21 @@
+{
+    "manufacturer": "espressif",
+    "type": "esp-vocat-s31-test",
+    "target": "esp32s31",
+    "builds": [
+        {
+            "name": "esp-vocat-s31-test",
+            "idf_version": ">=6.1",
+            "sdkconfig_append": [
+                "CONFIG_FACTORY_TEST=y",
+                "CONFIG_USE_DEFAULT_MESSAGE_STYLE=y",
+                "CONFIG_FLASH_DEFAULT_ASSETS=y",
+                "CONFIG_CAMERA_SC101IOT=y",
+                "CONFIG_CAMERA_XCLK_USE_LEDC=y",
+                "CONFIG_BT_ENABLED=n",
+                "CONFIG_WAKE_WORD_DISABLED=y",
+                "CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=n"
+            ]
+        }
+    ]
+}

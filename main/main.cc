@@ -9,6 +9,10 @@
 
 #include "application.h"
 
+#if CONFIG_FACTORY_TEST
+extern "C" void run_factory_test(void);
+#endif
+
 #if CONFIG_BT_ENABLED
 #include "bt/bluetooth_audio.h"
 static void bluetooth_audio_start() { BluetoothAudio::GetInstance().Start(); }
@@ -26,6 +30,12 @@ extern "C" void app_main(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+
+#if CONFIG_FACTORY_TEST
+    // 工厂测试固件：不启动小智主流程
+    run_factory_test();
+    return;
+#endif
 
     // Initialize and run the application
     auto& app = Application::GetInstance();

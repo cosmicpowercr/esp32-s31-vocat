@@ -1,5 +1,14 @@
 menu "Xiaozhi Assistant"
 
+config FACTORY_TEST
+    bool "Factory test firmware (module test flow)"
+    default n
+
+config FACTORY_TEST_IMU
+    bool "Factory test: include IMU test (disabled: 0x68 conflict with camera)"
+    default n
+    depends on FACTORY_TEST
+
 config OTA_URL
     string "Default OTA URL"
     default "https://api.tenclass.net/xiaozhi/ota/"
@@ -252,6 +261,9 @@ choice BOARD_TYPE
         depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_ESP_VOCAT_S31
         bool "Espressif ESP-VoCat S31 (喵伴)"
+        depends on IDF_TARGET_ESP32S31
+    config BOARD_TYPE_ESP_VOCAT_S31_TEST
+        bool "Espressif ESP-VoCat S31 (喵伴) Factory Test"
         depends on IDF_TARGET_ESP32S31
     config BOARD_TYPE_ESP_SPARKBOT
         bool "Espressif SparkBot"

@@ -257,6 +257,23 @@ int Es8389AudioCodec::Read(int16_t* dest, int samples) {
     return samples;
 }
 
+int Es8389AudioCodec::ReadStereo(int16_t* dest, int frames) {
+    if (!input_enabled_ || slot_bits_ != 32) {
+        return 0;
+    }
+    static std::vector<int32_t> raw;
+    raw.resize(static_cast<size_t>(frames) * 2);
+    if (esp_codec_dev_read(input_dev_, raw.data(), raw.size() * sizeof(int32_t)) !=
+        ESP_CODEC_DEV_OK) {
+        return 0;
+    }
+    for (int i = 0; i < frames; ++i) {
+        dest[2 * i] = (int16_t)(raw[2 * i] >> 16);
+        dest[2 * i + 1] = (int16_t)(raw[2 * i + 1] >> 16);
+    }
+    return frames;
+}
+
 int Es8389AudioCodec::Write(const int16_t* data, int samples) {
     if (output_enabled_) {
         if (slot_bits_ == 32) {

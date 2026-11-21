@@ -39,6 +39,9 @@ public:
     virtual void SetOutputVolume(int volume) override;
     virtual void EnableInput(bool enable) override;
     virtual void EnableOutput(bool enable) override;
+
+    // 工厂测试用：按原始双声道返回（不做下混），frames 为每声道帧数
+    int ReadStereo(int16_t* dest, int frames);
 };
 
 #endif // _ES8389_AUDIO_CODEC_H
