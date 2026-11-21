@@ -7,6 +7,7 @@
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <atomic>
+#include <vector>
 #include <memory>
 
 #define PREVIEW_IMAGE_DURATION_MS 5000
@@ -32,6 +33,7 @@ protected:
     lv_obj_t* chat_message_label_ = nullptr;
     esp_timer_handle_t preview_timer_ = nullptr;
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
+    std::vector<uint8_t> preview_full_buf_;  // 工厂测试：全屏预览的裁剪缓冲
     bool hide_subtitle_ = false;  // Control whether to hide chat messages/subtitles
 
     void InitializeLcdThemes();

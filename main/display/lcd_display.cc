@@ -1110,11 +1110,62 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
         lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
         preview_image_cached_.reset();
+#if CONFIG_FACTORY_TEST
+        preview_full_buf_.clear();
+        preview_full_buf_.shrink_to_fit();
+#endif
         if (gif_controller_) {
             gif_controller_->Start();
         }
         return;
     }
+
+#if CONFIG_FACTORY_TEST
+    if (image != nullptr) {
+        // 工厂测试：中心裁成正方形 1:1 铺满圆屏，而不是默认的小窗预览
+        auto* dsc = image->image_dsc();
+        int w = dsc->header.w;
+        int h = dsc->header.h;
+        if (w > 0 && h > 0) {
+            int side = (w < h) ? w : h;
+            if (side > width_) {
+                side = width_;
+            }
+            int x0 = (w - side) / 2;
+            int y0 = (h - side) / 2;
+            size_t src_stride = dsc->header.stride ? dsc->header.stride : (size_t)w * 2;
+            preview_full_buf_.resize((size_t)side * side * 2);
+            const uint8_t* src = dsc->data;
+            for (int y = 0; y < side; ++y) {
+                memcpy(&preview_full_buf_[(size_t)y * side * 2],
+                       src + (size_t)(y0 + y) * src_stride + (size_t)x0 * 2, (size_t)side * 2);
+            }
+            static lv_image_dsc_t full_dsc;
+            memset(&full_dsc, 0, sizeof(full_dsc));
+            full_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+            full_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+            full_dsc.header.w = side;
+            full_dsc.header.h = side;
+            full_dsc.header.stride = side * 2;
+            full_dsc.data_size = preview_full_buf_.size();
+            full_dsc.data = preview_full_buf_.data();
+            lv_image_set_src(preview_image_, &full_dsc);
+            lv_obj_set_size(preview_image_, side, side);
+            lv_image_set_scale(preview_image_, 256);
+            lv_obj_align(preview_image_, LV_ALIGN_CENTER, 0, 0);
+            if (gif_controller_) {
+                gif_controller_->Stop();
+            }
+            lv_obj_add_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
+            esp_timer_stop(preview_timer_);
+            ESP_ERROR_CHECK(esp_timer_start_once(preview_timer_, PREVIEW_IMAGE_DURATION_MS * 1000));
+            preview_image_cached_ = std::move(image);
+            ESP_LOGI(TAG, "fullscreen preview %dx%d (from %dx%d)", side, side, w, h);
+            return;
+        }
+    }
+#endif
 
     preview_image_cached_ = std::move(image);
     auto img_dsc = preview_image_cached_->image_dsc();

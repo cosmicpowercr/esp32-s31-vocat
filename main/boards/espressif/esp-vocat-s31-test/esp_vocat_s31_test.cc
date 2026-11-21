@@ -163,7 +163,7 @@ private:
 
     // CST816S：直接读寄存器 0x02 的 6 字节（num, xh, xl, yh, yl, ...）。
     // 不用 esp_lcd_touch 驱动：在这块板上它会把噪声当成触摸点，导致状态机反复切换。
-    bool ReadTouchPoint(bool& pressed) {
+    bool ReadTouchPoint(bool& pressed, uint16_t* x = nullptr, uint16_t* y = nullptr) {
         if (touch_dev_ == nullptr) {
             return false;
         }
@@ -174,7 +174,51 @@ private:
             return false;
         }
         pressed = (buf[0] & 0x0F) > 0;
+        if (x != nullptr) {
+            *x = (uint16_t)(((buf[1] & 0x0F) << 8) | buf[2]);
+        }
+        if (y != nullptr) {
+            *y = (uint16_t)(((buf[3] & 0x0F) << 8) | buf[4]);
+        }
         return true;
+    }
+
+    // LVGL pointer indev：测试固件用 LVGL 按钮，必须把原始 CST816S 注册成输入设备
+    static void TouchIndevRead(lv_indev_t* indev, lv_indev_data_t* data) {
+        auto* self = static_cast<EspVocatS31Test*>(lv_indev_get_user_data(indev));
+        static uint16_t last_x = 0;
+        static uint16_t last_y = 0;
+        static int pressed_samples = 0;
+        bool pressed = false;
+        uint16_t x = last_x;
+        uint16_t y = last_y;
+        if (self != nullptr) {
+            self->ReadTouchPoint(pressed, &x, &y);
+        }
+        if (pressed) {
+            if (pressed_samples < 100) {
+                pressed_samples++;
+            }
+            last_x = x;
+            last_y = y;
+        } else if (pressed_samples > 0) {
+            pressed_samples--;
+        }
+        data->point.x = last_x;
+        data->point.y = last_y;
+        data->state = (pressed_samples >= 2) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    }
+
+    void InitializeLvglTouch() {
+        if (touch_dev_ == nullptr) {
+            return;
+        }
+        lv_indev_t* indev = lv_indev_create();
+        lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(indev, TouchIndevRead);
+        lv_indev_set_user_data(indev, this);
+        lv_indev_set_display(indev, lv_display_get_default());
+        ESP_LOGI(TAG, "LVGL touch indev registered");
     }
 
     void InitializeTouch() {
@@ -212,8 +256,11 @@ private:
             ESP_LOGW(TAG, "CST816S not found, touch disabled");
             return;
         }
+        InitializeLvglTouch();
+#if !CONFIG_FACTORY_TEST
         xTaskCreatePinnedToCore(TouchTaskEntry, "touch_task", 3 * 1024, this, 4,
                                 &touch_task_, 1);
+#endif
     }
 
     void InitializeCamera() {

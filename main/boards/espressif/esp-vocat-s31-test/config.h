@@ -93,3 +93,9 @@
 #define CAMERA_SCCB_FREQ_HZ (100 * 1000)
 
 #endif  // _BOARD_CONFIG_H_
+
+// 工厂测试：SD 卡（SDMMC 1-bit）引脚，原理图只有网络名 SD_CLK/SD_CMD/SD_DA0，
+// 具体 GPIO 待确认；填 -1 时测试项显示 SKIPPED。
+#define SD_TEST_CLK GPIO_NUM_24
+#define SD_TEST_CMD GPIO_NUM_25
+#define SD_TEST_D0  GPIO_NUM_20

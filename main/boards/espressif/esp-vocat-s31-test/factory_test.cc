@@ -18,6 +18,11 @@
 #include "camera.h"
 #include "codecs/es8389_audio_codec.h"
 #include "display.h"
+#include "config.h"
+
+#include <driver/sdmmc_host.h>
+#include <sdmmc_cmd.h>
+#include <esp_vfs_fat.h>
 
 #define TAG "FactoryTest"
 
@@ -35,6 +40,7 @@ struct TestResult {
 };
 
 std::vector<TestResult> g_results;
+TaskHandle_t led_task_ = nullptr;
 
 void AddResult(const char* name, bool ok) {
     g_results.push_back({name, ok});
@@ -43,12 +49,34 @@ void AddResult(const char* name, bool ok) {
 
 void DelayMs(int ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 
-void LedSet(bool on) {
+void LedInit() {
+    static bool configured = false;
+    if (configured) {
+        return;
+    }
     gpio_config_t cfg = {};
     cfg.pin_bit_mask = 1ULL << kLedGpio;
     cfg.mode = GPIO_MODE_OUTPUT;
     gpio_config(&cfg);
+    configured = true;
+}
+
+void LedSet(bool on) {
+    LedInit();
     gpio_set_level((gpio_num_t)kLedGpio, on ? 1 : 0);
+}
+
+volatile bool g_led_blink = false;
+
+void LedBlinkTask(void*) {
+    int level = 0;
+    while (true) {
+        if (g_led_blink) {
+            LedSet(level != 0);
+            level = !level;
+        }
+        DelayMs(400);
+    }
 }
 
 // 所有 LVGL 操作都在 display 锁内执行；等待用户输入时释放锁
@@ -62,7 +90,17 @@ void WithUi(Display* display, const std::function<void()>& fn) {
     }
 }
 
+lv_obj_t* g_current_screen = nullptr;
+
+void ClearScreen() {
+    if (g_current_screen != nullptr) {
+        lv_obj_delete(g_current_screen);
+        g_current_screen = nullptr;
+    }
+}
+
 lv_obj_t* MakeScreen() {
+    ClearScreen();
     lv_obj_t* scr = lv_obj_create(lv_screen_active());
     lv_obj_set_size(scr, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
@@ -70,6 +108,7 @@ lv_obj_t* MakeScreen() {
     lv_obj_set_style_pad_all(scr, 8, 0);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_align(scr, LV_ALIGN_TOP_LEFT, 0, 0);
+    g_current_screen = scr;
     return scr;
 }
 
@@ -153,12 +192,15 @@ struct MicStats {
     int rms_right = 0;
 };
 
-MicStats MeasureMics(int ms) {
+MicStats MeasureMics(int ms, int freq = 1000) {
     MicStats stats;
     auto* raw = static_cast<Es8389AudioCodec*>(GetCodec());
     if (raw == nullptr) {
         return stats;
     }
+    auto* codec = GetCodec();
+    codec->SetOutputVolume(80);
+    codec->EnableOutput(true);
     raw->EnableInput(true);
 
     const int frames_total = kSampleRate * ms / 1000;
@@ -166,8 +208,17 @@ MicStats MeasureMics(int ms) {
     double sum_l = 0;
     double sum_r = 0;
     int frames_done = 0;
+    int phase = 0;
     while (frames_done < frames_total) {
         int frames = std::min(kMonoChunk, frames_total - frames_done);
+        // 一边放测试音一边采样，两个麦克风才应该都“听到”喇叭
+        std::vector<int16_t> tone(frames);
+        for (int i = 0; i < frames; ++i) {
+            tone[i] = (int16_t)(std::sin(2.0f * 3.1415926f * freq * phase / kSampleRate) * 8000);
+            phase = (phase + 1) % kSampleRate;
+        }
+        codec->OutputData(tone);
+
         if (raw->ReadStereo(stereo.data(), frames) != frames) {
             break;
         }
@@ -178,12 +229,68 @@ MicStats MeasureMics(int ms) {
         frames_done += frames;
     }
     raw->EnableInput(false);
+    codec->EnableOutput(false);
 
     if (frames_done > 0) {
         stats.rms_left = (int)std::sqrt(sum_l / frames_done);
         stats.rms_right = (int)std::sqrt(sum_r / frames_done);
     }
     return stats;
+}
+
+
+bool TestSdCard() {
+    if (SD_TEST_CLK == GPIO_NUM_NC || SD_TEST_CMD == GPIO_NUM_NC || SD_TEST_D0 == GPIO_NUM_NC) {
+        ESP_LOGW(TAG, "SD pins not configured, skipping");
+        return false;
+    }
+    // 参考 esp-brookesia products/speaker/common_components/echoear 的 bsp_sdcard
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.slot = SDMMC_HOST_SLOT_0;
+
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.width = 1;
+    slot.clk = SD_TEST_CLK;
+    slot.cmd = SD_TEST_CMD;
+    slot.d0 = SD_TEST_D0;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+
+    sdmmc_card_t* card = nullptr;
+    esp_vfs_fat_sdmmc_mount_config_t mount_cfg = {};
+    mount_cfg.format_if_mount_failed = false;
+    mount_cfg.max_files = 4;
+    mount_cfg.allocation_unit_size = 16 * 1024;
+
+    esp_err_t err = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &mount_cfg, &card);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "SD mount failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    sdmmc_card_print_info(stdout, card);
+
+    const char* path = "/sdcard/factory_test.txt";
+    const char* payload = "vocat-s31-factory-test";
+    FILE* f = fopen(path, "w");
+    bool ok = false;
+    if (f != nullptr) {
+        ok = fwrite(payload, 1, strlen(payload), f) == strlen(payload);
+        fclose(f);
+    }
+    if (ok) {
+        char buf[64] = {0};
+        f = fopen(path, "r");
+        if (f != nullptr) {
+            size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            ok = n == strlen(payload) && memcmp(buf, payload, n) == 0;
+        } else {
+            ok = false;
+        }
+    }
+    remove(path);
+    esp_vfs_fat_sdcard_unmount("/sdcard", card);
+    sdmmc_host_deinit();
+    return ok;
 }
 
 bool ReadBattery(int& millivolt, int& percent) {
@@ -219,11 +326,27 @@ bool ReadBattery(int& millivolt, int& percent) {
 }
 
 void* g_click_flag = nullptr;
+void* g_fail_flag = nullptr;
 
 void ClickCb(lv_event_t*) {
     if (g_click_flag != nullptr) {
         *(volatile bool*)g_click_flag = true;
     }
+}
+
+void FailCb(lv_event_t*) {
+    if (g_fail_flag != nullptr) {
+        *(volatile bool*)g_fail_flag = true;
+    }
+}
+
+int WaitPassFail(volatile bool& pass, volatile bool& fail, int timeout_ms) {
+    int waited = 0;
+    while (!pass && !fail && waited < timeout_ms) {
+        DelayMs(100);
+        waited += 100;
+    }
+    return pass ? 0 : (fail ? 1 : -1);
 }
 
 bool WaitClick(Display* display, volatile bool& flag, int timeout_ms) {
@@ -250,21 +373,43 @@ extern "C" void run_factory_test(void) {
     // ---------- 1. speaker + LED ----------
     WithUi(display, []() {
         auto* scr = MakeScreen();
-        AddLabel(scr, "1/6 Speaker + LED\nplaying 1kHz tone...", lv_color_white(), 20);
+        AddLabel(scr, "1/8 Speaker\nplaying 1kHz tone...", lv_color_white(), 20);
     });
     LedSet(true);
     PlayTone(2000);
     AddResult("speaker", true);
     DelayMs(500);
 
+    // ---------- 2. mic-board LED ----------
+    // 极性未知：闪烁而不是常亮，高/低有效都能看见
+    if (led_task_ == nullptr) {
+        xTaskCreate(LedBlinkTask, "led_blink", 2048, nullptr, 2, &led_task_);
+    }
+    g_led_blink = true;
+    volatile bool led_pass = false;
+    volatile bool led_fail = false;
+    WithUi(display, [&]() {
+        auto* scr = MakeScreen();
+        AddLabel(scr, "2/8 LED\nIs the mic-board LED on?", lv_color_white(), 20);
+        g_click_flag = (void*)&led_pass;
+        g_fail_flag = (void*)&led_fail;
+        AddButton(scr, "PASS", ClickCb, nullptr, 70);
+        AddButton(scr, "FAIL", FailCb, nullptr, 150);
+    });
+    int led = WaitPassFail(led_pass, led_fail, 60000);
+    g_led_blink = false;
+    LedSet(false);
+    g_click_flag = nullptr;
+    g_fail_flag = nullptr;
+    AddResult("led", led == 0);
+
     // ---------- 2. dual microphone ----------
-    PlayTone(2000);
     MicStats stats = MeasureMics(2000);
     ESP_LOGI(TAG, "mic rms left=%d right=%d", stats.rms_left, stats.rms_right);
     bool mic_ok = stats.rms_left > 200 && stats.rms_right > 200;
     WithUi(display, [&]() {
         char text[128];
-        snprintf(text, sizeof(text), "2/6 Microphones\nL=%d  R=%d\n%s", stats.rms_left,
+        snprintf(text, sizeof(text), "3/8 Microphones\nL=%d  R=%d\n%s", stats.rms_left,
                  stats.rms_right, mic_ok ? "PASS" : "FAIL: one mic silent");
         auto* scr = MakeScreen();
         AddLabel(scr, text, mic_ok ? lv_color_white() : lv_color_hex(0xFF5252), 20);
@@ -277,7 +422,7 @@ extern "C" void run_factory_test(void) {
     WithUi(display, [&]() {
         auto* scr = MakeScreen();
         DrawSmiley(scr);
-        AddLabel(scr, "3/6 Screen\nDid you see this smiley?", lv_color_white(), 10);
+        AddLabel(scr, "4/8 Screen\nDid you see this smiley?", lv_color_white(), 10);
         g_click_flag = (void*)&pass_clicked;
         AddButton(scr, "PASS", ClickCb, nullptr, 110);
     });
@@ -289,7 +434,7 @@ extern "C" void run_factory_test(void) {
     volatile bool cam_clicked = false;
     WithUi(display, [&]() {
         auto* scr = MakeScreen();
-        AddLabel(scr, "4/6 Camera\nPress CAMERA to capture", lv_color_white(), 20);
+        AddLabel(scr, "5/8 Camera\nPress CAMERA to capture", lv_color_white(), 20);
         g_click_flag = (void*)&cam_clicked;
         AddButton(scr, "CAMERA", ClickCb, nullptr, 110);
     });
@@ -297,6 +442,8 @@ extern "C" void run_factory_test(void) {
     g_click_flag = nullptr;
     bool cam_ok = false;
     if (cam_clicked) {
+        WithUi(display, []() { ClearScreen(); });
+        DelayMs(200);
         Camera* camera = board.GetCamera();
         if (camera != nullptr) {
             cam_ok = camera->Capture();
@@ -311,7 +458,7 @@ extern "C" void run_factory_test(void) {
     bool bat_ok = ReadBattery(mv, soc) && mv > 2500 && mv < 4500;
     WithUi(display, [&]() {
         char text[128];
-        snprintf(text, sizeof(text), "5/6 Battery (0x55)\n%s\n%dmV  %d%%", bat_ok ? "PASS" : "FAIL",
+        snprintf(text, sizeof(text), "6/8 Battery (0x55)\n%s\n%dmV  %d%%", bat_ok ? "PASS" : "FAIL",
                  mv, soc);
         auto* scr = MakeScreen();
         AddLabel(scr, text, bat_ok ? lv_color_white() : lv_color_hex(0xFF5252), 20);
@@ -325,11 +472,23 @@ extern "C" void run_factory_test(void) {
 #else
     WithUi(display, []() {
         auto* scr = MakeScreen();
-        AddLabel(scr, "6/6 IMU\nSKIPPED (I2C 0x68 conflict)", lv_color_hex(0xFFD54F), 20);
+        AddLabel(scr, "7/8 IMU\nSKIPPED (I2C 0x68 conflict)", lv_color_hex(0xFFD54F), 20);
     });
     AddResult("imu", true);
     DelayMs(1500);
 #endif
+
+    // ---------- 8. SD card ----------
+    {
+        bool sd_ok = TestSdCard();
+        WithUi(display, [&]() {
+            auto* scr = MakeScreen();
+            AddLabel(scr, sd_ok ? "8/8 SD card\nPASS" : "8/8 SD card\nSKIPPED or FAIL",
+                     sd_ok ? lv_color_white() : lv_color_hex(0xFFD54F), 20);
+        });
+        AddResult("sdcard", sd_ok);
+        DelayMs(1500);
+    }
 
     // ---------- summary ----------
     bool all_ok = true;
